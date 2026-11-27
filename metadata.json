@@ -1,0 +1,8 @@
+{
+  "name": "Sifa Kamera",
+  "description": "Aplikasi kamera dengan perpindahan lensa halus 1x normal ke 0,6x ultra-wide untuk Poco X3 NFC dan perangkat multi-kamera Android.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
