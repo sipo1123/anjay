@@ -5,6 +5,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.media.CamcorderProfile
+import android.media.MediaCodecList
 import android.media.MediaRecorder
 import android.os.Build
 import android.util.SizeF
@@ -12,11 +13,8 @@ import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
-import androidx.camera.core.DynamicRange
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.video.Quality
-import androidx.camera.video.Recorder
 import kotlin.math.atan
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -65,17 +63,12 @@ object PocoLensResolver {
             val minZoom = zoomState?.minZoomRatio ?: 1.0f
             val maxZoom = zoomState?.maxZoomRatio ?: 1.0f
 
-            val hasEncoderProfiles = hasSupportedEncoderProfiles(cameraId)
-            val videoCaps = if (hasEncoderProfiles) {
-                runCatching { Recorder.getVideoCapabilities(info) }.getOrNull()
-            } else {
-                null
-            }
-            val supports4k = if (videoCaps != null) {
-                videoCaps.getSupportedQualities(DynamicRange.SDR).contains(Quality.UHD)
-            } else {
-                supports4kFromStreamMap(cam2)
-            }
+            val hasEncoderProfiles = hasSupportedEncoderProfiles(cameraId, cam2)
+            val supports4k = supports4kFromStreamMap(cam2) ||
+                (hasEncoderProfiles && (cameraId.toIntOrNull()?.let { id ->
+                    @Suppress("DEPRECATION")
+                    CamcorderProfile.hasProfile(id, CamcorderProfile.QUALITY_2160P)
+                } == true))
 
             val stabModes = cam2.getCameraCharacteristic(
                 CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES
@@ -86,7 +79,7 @@ object PocoLensResolver {
             val cxPreviewEis = runCatching {
                 Preview.getPreviewCapabilities(info).isStabilizationSupported
             }.getOrDefault(false)
-            val cxVideoEis = videoCaps?.isStabilizationSupported == true
+            val cxVideoEis = false
 
             val supportedFpsRanges = runCatching { info.supportedFrameRateRanges.toList() }
                 .getOrDefault(emptyList())
@@ -233,8 +226,22 @@ object PocoLensResolver {
         )
     }
 
-    fun hasSupportedEncoderProfiles(cameraId: String): Boolean {
+    @OptIn(ExperimentalCamera2Interop::class)
+    fun hasSupportedEncoderProfiles(
+        cameraId: String,
+        cam2: Camera2CameraInfo? = null
+    ): Boolean {
         val intId = cameraId.toIntOrNull() ?: return false
+        val supportedSizes = cam2?.getCameraCharacteristic(
+            CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP
+        )?.let { map ->
+            runCatching { map.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty() }
+                .getOrDefault(emptyList())
+        }.orEmpty()
+        val codecInfos = runCatching {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { it.isEncoder }
+        }.getOrDefault(emptyList())
+
         val videoQualities = intArrayOf(
             CamcorderProfile.QUALITY_2160P,
             CamcorderProfile.QUALITY_1080P,
@@ -245,13 +252,60 @@ object PocoLensResolver {
             runCatching {
                 @Suppress("DEPRECATION")
                 if (!CamcorderProfile.hasProfile(intId, quality)) return@runCatching false
+
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    CamcorderProfile.getAll(cameraId, quality)?.videoProfiles?.isNotEmpty() == true
+                    val profiles = CamcorderProfile.getAll(cameraId, quality)?.videoProfiles
+                        .orEmpty()
+                    profiles.any { vp ->
+                        val sizeOk = supportedSizes.isEmpty() ||
+                            supportedSizes.any { it.width == vp.width && it.height == vp.height }
+                        val encoderOk = isEncoderSupported(codecInfos, vp.mediaType, vp.width, vp.height)
+                        sizeOk && encoderOk
+                    }
                 } else {
-                    true
+                    @Suppress("DEPRECATION")
+                    val legacy = CamcorderProfile.get(intId, quality) ?: return@runCatching false
+                    val mime = videoCodecToMime(legacy.videoCodec)
+                    val sizeOk = supportedSizes.isEmpty() ||
+                        supportedSizes.any {
+                            it.width == legacy.videoFrameWidth && it.height == legacy.videoFrameHeight
+                        }
+                    val encoderOk = isEncoderSupported(
+                        codecInfos,
+                        mime,
+                        legacy.videoFrameWidth,
+                        legacy.videoFrameHeight
+                    )
+                    sizeOk && encoderOk
                 }
             }.getOrDefault(false)
         }
+    }
+
+    private fun isEncoderSupported(
+        encoders: List<android.media.MediaCodecInfo>,
+        mimeType: String,
+        width: Int,
+        height: Int
+    ): Boolean {
+        if (width <= 0 || height <= 0) return false
+        return encoders.any { info ->
+            if (!info.supportedTypes.any { it.equals(mimeType, ignoreCase = true) }) {
+                return@any false
+            }
+            val videoCaps = runCatching {
+                info.getCapabilitiesForType(mimeType).videoCapabilities
+            }.getOrNull() ?: return@any false
+            runCatching { videoCaps.isSizeSupported(width, height) }.getOrDefault(false)
+        }
+    }
+
+    private fun videoCodecToMime(codec: Int): String = when (codec) {
+        MediaRecorder.VideoEncoder.H263 -> "video/3gpp"
+        MediaRecorder.VideoEncoder.MPEG_4_SP -> "video/mp4v-es"
+        MediaRecorder.VideoEncoder.VP8 -> "video/x-vnd.on2.vp8"
+        MediaRecorder.VideoEncoder.HEVC -> "video/hevc"
+        else -> "video/avc"
     }
 
     @OptIn(ExperimentalCamera2Interop::class)

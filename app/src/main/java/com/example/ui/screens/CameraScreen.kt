@@ -396,21 +396,31 @@ fun CameraScreen(
                     imageCapture = imgCap
                     videoCapture = null
                     provider.bindToLifecycle(lifecycleOwner, fallbackSelector, fallbackPreview, imgCap)
-                } else if (activeLensSpec?.hasVideoEncoderProfiles == true) {
-                    val recorder = Recorder.Builder()
-                        .setQualitySelector(
-                            QualitySelector.from(
-                                com.example.camera.VideoResolutionOption.FHD_1080P.quality,
-                                FallbackStrategy.lowerQualityOrHigherThan(
-                                    com.example.camera.VideoResolutionOption.FHD_1080P.quality
+                } else if (activeLensSpec?.hasVideoEncoderProfiles == true &&
+                    (uiState.videoResolution != com.example.camera.VideoResolutionOption.FHD_1080P ||
+                        targetFpsRange != null || useEis)
+                ) {
+                    runCatching {
+                        val recorder = Recorder.Builder()
+                            .setQualitySelector(
+                                QualitySelector.from(
+                                    com.example.camera.VideoResolutionOption.FHD_1080P.quality,
+                                    FallbackStrategy.lowerQualityOrHigherThan(
+                                        com.example.camera.VideoResolutionOption.FHD_1080P.quality
+                                    )
                                 )
                             )
-                        )
-                        .build()
-                    val vidCap = VideoCapture.withOutput(recorder)
-                    videoCapture = vidCap
-                    imageCapture = null
-                    provider.bindToLifecycle(lifecycleOwner, fallbackSelector, fallbackPreview, vidCap)
+                            .build()
+                        val vidCap = VideoCapture.withOutput(recorder)
+                        videoCapture = vidCap
+                        imageCapture = null
+                        provider.bindToLifecycle(lifecycleOwner, fallbackSelector, fallbackPreview, vidCap)
+                    }.getOrElse {
+                        provider.unbindAll()
+                        videoCapture = null
+                        imageCapture = null
+                        provider.bindToLifecycle(lifecycleOwner, fallbackSelector, fallbackPreview)
+                    }
                 } else {
                     videoCapture = null
                     imageCapture = null

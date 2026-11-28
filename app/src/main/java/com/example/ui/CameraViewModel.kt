@@ -18,7 +18,6 @@ import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
-import androidx.camera.core.DynamicRange
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -26,7 +25,6 @@ import androidx.camera.core.MeteringPointFactory
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.MediaStoreOutputOptions
-import androidx.camera.video.Quality
 import androidx.camera.video.Recorder
 import androidx.camera.video.Recording
 import androidx.camera.video.VideoCapture
@@ -188,18 +186,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
         val cam2 = runCatching { Camera2CameraInfo.from(camera.cameraInfo) }.getOrNull()
         val hasEncoderProfiles = cam2?.cameraId
-            ?.let { PocoLensResolver.hasSupportedEncoderProfiles(it) }
+            ?.let { PocoLensResolver.hasSupportedEncoderProfiles(it, cam2) }
             ?: false
-        val videoCaps = if (hasEncoderProfiles) {
-            runCatching { Recorder.getVideoCapabilities(camera.cameraInfo) }.getOrNull()
-        } else {
-            null
-        }
-        val supports4k = if (videoCaps != null) {
-            videoCaps.getSupportedQualities(DynamicRange.SDR).contains(Quality.UHD)
-        } else {
-            PocoLensResolver.supports4kFromStreamMap(cam2)
-        }
+        val supports4k = PocoLensResolver.supports4kFromStreamMap(cam2)
         val stabModes = cam2?.getCameraCharacteristic(
             CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES
         )?.toList().orEmpty()
@@ -209,8 +198,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val cxPreviewEis = runCatching {
             Preview.getPreviewCapabilities(camera.cameraInfo).isStabilizationSupported
         }.getOrDefault(false)
-        val cxVideoEis = videoCaps?.isStabilizationSupported == true
-        val supportsEis = halEis || cxPreviewEis || cxVideoEis
+        val supportsEis = halEis || cxPreviewEis
 
         val fpsRanges = runCatching { camera.cameraInfo.supportedFrameRateRanges.toList() }
             .getOrDefault(emptyList())
